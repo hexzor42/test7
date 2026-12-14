@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Caducei" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Theme.Messenger" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Caducei.Splash" parent="Theme.Caducei">
+        <item name="android:windowBackground">@drawable/ic_launcher_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+</resources>

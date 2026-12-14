@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1037822158576",
+    "project_id": "caducei-9ac10",
+    "storage_bucket": "caducei-9ac10.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1037822158576:android:85e8f8655836a2a29bc435",
+        "android_client_info": {
+          "package_name": "com.messenger.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB0xccsg2fR8-enEW5e1qf4jsngCAXNXPw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
