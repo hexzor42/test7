@@ -84,11 +84,11 @@ fun ChatInfoScreen(chatId: Int, api: ApiService, onBack: ()->Unit, onOpenUser:(I
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         // mute toggle
-                        FilledTonalButton(onClick = { scope.launch{ chatSettings.toggleMute(chatId) } }, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.filledTonalButtonColors(containerColor = if(isMuted) Color(0xFFEEEAF5) else MaterialTheme.colorScheme.surfaceVariant)) {
+                        FilledTonalButton(onClick = { scope.launch{ chatSettings.toggleMute(chatId, isMuted) } }, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.filledTonalButtonColors(containerColor = if(isMuted) Color(0xFFEEEAF5) else MaterialTheme.colorScheme.surfaceVariant)) {
                             Icon(if(isMuted) Icons.Default.NotificationsOff else Icons.Default.Notifications, null, modifier=Modifier.size(18.dp), tint = Color(0xFF7561A8))
                             Spacer(Modifier.width(6.dp)); Text(if(isMuted) "Вкл. звук" else "Без звука", fontSize=12.sp, fontWeight=FontWeight.Bold)
                         }
-                        FilledTonalButton(onClick = { scope.launch{ chatSettings.toggleArchive(chatId) } }, shape = RoundedCornerShape(14.dp)) {
+                        FilledTonalButton(onClick = { scope.launch{ chatSettings.toggleArchive(chatId, isArchived) } }, shape = RoundedCornerShape(14.dp)) {
                             Icon(Icons.Default.Archive, null, modifier=Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if(isArchived) "Раз-архив" else "Архив", fontSize=12.sp)
                         }
                     }
@@ -232,4 +232,3 @@ private fun AddMemberSheet(chatId:Int, api:ApiService, onAdded:()->Unit, onDismi
         }
     }, confirmButton={ TextButton(onClick=onDismiss){ Text("Закрыть")} }, dismissButton={})
 }
- 
