@@ -77,4 +77,4 @@ fun BrandMark(size: Dp = 30.dp) {
         contentDescription = "Caducei",
         modifier = Modifier.size(size).clip(RoundedCornerShape(11.dp))
     )
-}
+} 
