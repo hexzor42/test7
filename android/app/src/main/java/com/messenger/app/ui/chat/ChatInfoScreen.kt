@@ -232,3 +232,4 @@ private fun AddMemberSheet(chatId:Int, api:ApiService, onAdded:()->Unit, onDismi
         }
     }, confirmButton={ TextButton(onClick=onDismiss){ Text("Закрыть")} }, dismissButton={})
 }
+ 
