@@ -1,5 +1,7 @@
 package com.messenger.app.ui.stories
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -28,6 +30,7 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StoryCreateScreen(api: ApiService, onDone: ()->Unit, onBack: ()->Unit) {
     val ctx = LocalContext.current
