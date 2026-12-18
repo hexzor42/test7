@@ -62,6 +62,7 @@ import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: CryptoManager, session: com.messenger.app.data.local.SessionManager? = null, onBack: () -> Unit, onCall: (Int, Int, Boolean) -> Unit = { _, _, _ -> }, onOpenUser: (Int) -> Unit = {}) {
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -173,6 +174,7 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
     var isUploadingAttachments by remember { mutableStateOf(false) }
     // TZ 04: плавная отправка — отслеживаем новые ID для анимации
     var recentSentIds by remember { mutableStateOf(setOf<Int>()) }
+    var userScrolling by remember { mutableStateOf(false) }
 
     fun refreshDetail() { scope.launch { try { detail = api.chatDetail(chatId) } catch(_:Exception){} } }
 

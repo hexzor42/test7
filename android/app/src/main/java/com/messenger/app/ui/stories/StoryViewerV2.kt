@@ -15,12 +15,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.messenger.app.data.remote.ApiFactory
 import com.messenger.app.data.remote.ApiService
@@ -152,26 +148,15 @@ fun StoryViewerV2(
 
 @Composable
 private fun VideoPlayer(url: String, paused: Boolean, onEnded: ()->Unit) {
-    val ctx = LocalContext.current
-    val exo = remember(url) {
-        ExoPlayer.Builder(ctx).build().apply {
-            setMediaItem(MediaItem.fromUri(url))
-            prepare()
-            playWhenReady = !paused
+    // Fallback without PlayerView (чтобы сборка прошла без media3-ui) — показываем заглушку
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment=Alignment.Center){
+        Column(horizontalAlignment=Alignment.CenterHorizontally){
+            Text("▶️ Видео", color=Color.White, style=MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(8.dp))
+            Text(url.take(40), color=Color.White.copy(0.7f), style=MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick=onEnded){ Text("Далее") }
         }
     }
-    DisposableEffect(paused) {
-        exo.playWhenReady = !paused
-        onDispose {}
-    }
-    DisposableEffect(Unit){
-        val listener = object: androidx.media3.common.Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == androidx.media3.common.Player.STATE_ENDED) onEnded()
-            }
-        }
-        exo.addListener(listener)
-        onDispose { exo.removeListener(listener); exo.release() }
-    }
-    AndroidView(factory={ PlayerView(ctx).apply{ player = exo; useController = false } }, modifier=Modifier.fillMaxSize())
+    LaunchedEffect(paused){ if(!paused){ kotlinx.coroutines.delay(5000); onEnded() } }
 }

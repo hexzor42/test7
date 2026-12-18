@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.messenger.app.data.remote.ApiService
+import com.messenger.app.data.remote.sendFriendRequest
 import com.messenger.app.ui.components.CaduceiAvatar
 import kotlinx.coroutines.launch
 
