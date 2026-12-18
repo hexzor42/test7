@@ -54,7 +54,7 @@ data class MemberDto(
     val lastReadAt: Long? = null
 )
 
-data class StoryDto(val id:Int, val userId:Int, val fileUrl:String, val type:String, val caption:String?, val views:Int, val createdAt:Long, val expiresAt:Long)
+data class StoryDto(val id:Int, val userId:Int, val fileUrl:String, val type:String, val caption:String?, val views:Int, val createdAt:Long, val expiresAt:Long, val viewed: Boolean = false)
 data class StoryFeedDto(val user: UserDto, val stories: List<StoryDto>)
 data class FolderDto(val id:Int, val title:String, val icon:String, val chatIds:List<Int>)
 data class BotDto(val id:Int, val username:String, val displayName:String, val description:String?, val token:String?, val webhookUrl:String?)

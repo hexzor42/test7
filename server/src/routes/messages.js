@@ -29,24 +29,36 @@ router.get('/chats/:id/search', (req, res) => {
   res.json(searchMessages(chatId, q, req.userId, 50));
 });
 
-// POST /api/chats/:id/messages  { text, type, fileUrl, duration, replyTo, forwardFrom, isEncrypted, pollOptions: string[] }
+// TZ 2.08-2.09: поддержка альбомов (groupId), operationKey для идемпотентности, clientId в ответе (TZ 4.09)
+const recentOpsMsg = new Map();
+setInterval(()=>{ const now=Date.now(); for(const [k,v] of recentOpsMsg) if(now-v.ts>24*60*60*1000) recentOpsMsg.delete(k); }, 60*1000);
+
+// POST /api/chats/:id/messages  { text, type, fileUrl, duration, replyTo, forwardFrom, isEncrypted, operationKey, clientId, groupId, pollOptions: string[] }
 router.post('/chats/:id/messages', (req, res) => {
   const chatId = Number(req.params.id);
   if (!memberOf.get(chatId, req.userId)) return res.status(403).json({ error: 'Not a member' });
-  const { text, type, fileUrl, duration, replyTo, forwardFrom, isEncrypted, pollOptions } = req.body || {};
+  const { text, type, fileUrl, duration, replyTo, forwardFrom, isEncrypted, operationKey, clientId, groupId, pollOptions } = req.body || {};
   if (!text && !fileUrl && !pollOptions) return res.status(400).json({ error: 'text or fileUrl or pollOptions required' });
+  // идемпотентность по ключу операции (повтор не создаёт дубль)
+  if (operationKey && recentOpsMsg.has(operationKey)) {
+    const cached = recentOpsMsg.get(operationKey);
+    return res.status(201).json({ ...cached.msg, clientId, dedup:true });
+  }
   const msgType = pollOptions ? 'poll' : (type || 'text');
   const msg = addMessage({
     chatId, senderId: req.userId, type: msgType, text, fileUrl, duration,
-    replyTo: replyTo || null, forwardFrom: forwardFrom || null, isEncrypted: !!isEncrypted
+    replyTo: replyTo || null, forwardFrom: forwardFrom || null, isEncrypted: !!isEncrypted,
+    groupId: groupId || null, clientId: clientId || null
   });
+  if (operationKey) recentOpsMsg.set(operationKey, { msg: enrichPoll(msg), ts: Date.now() });
   if (pollOptions && Array.isArray(pollOptions)) {
     for (const opt of pollOptions.slice(0, 10)) insertPollOption.run(msg.id, String(opt).slice(0, 120));
   }
   if (req.body.replyMarkup) {
     try { setMessageMeta.run(msg.id, JSON.stringify(req.body.replyMarkup), 0, null); msg.replyMarkup = req.body.replyMarkup; } catch{}
   }
-  req.app.locals.io.to(`chat:${chatId}`).emit('message:new', enrichPoll(msg));
+  const enriched = enrichPoll({ ...msg, clientId });
+  req.app.locals.io.to(`chat:${chatId}`).emit('message:new', enriched);
   for (const m of membersOf.all(chatId)) req.app.locals.io.to(`user:${m.id}`).emit('chat:updated', { chatId });
   try {
     const chat = chatById.get(chatId);
@@ -56,7 +68,7 @@ router.post('/chats/:id/messages', (req, res) => {
     if (msg.isEncrypted) preview = "🔒 Зашифрованное сообщение";
     notifyChat(chatId, req.userId, preview, title);
   } catch (_) {}
-  res.status(201).json(enrichPoll(msg));
+  res.status(201).json(enriched);
 });
 
 // PUT /api/messages/:id  { text }

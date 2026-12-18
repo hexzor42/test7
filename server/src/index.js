@@ -44,6 +44,9 @@ app.use('/api', require('./routes/cryptoPay'));
 app.use('/api', require('./routes/subscriptions'));
 app.use('/api', require('./routes/reports'));
 app.use('/api', require('./routes/verifications'));
+app.use('/api', require('./routes/friends'));
+app.use('/.well-known', express.static(path.join(__dirname, '..', 'public/.well-known')));
+app.get('/invite/:token', (req,res)=> res.sendFile(path.join(__dirname,'..','public/invite.html')));
 
 app.get('/health', (req, res) => res.json({ ok: true, app: "Caducei", version: "3.1.0" }));
 

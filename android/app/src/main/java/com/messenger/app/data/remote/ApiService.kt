@@ -143,10 +143,28 @@ interface ApiService {
     @POST("api/verifications/{id}/reject") suspend fun rejectVerification(@Path("id") id:Int): Map<String,Any>
     @POST("api/users/{id}/verify") suspend fun setUserVerify(@Path("id") id:Int, @Body body: Map<String,Any>): Map<String,Any>
     @POST("api/users/{id}/admin") suspend fun setUserAdmin(@Path("id") id:Int, @Body body: Map<String,Any>): Map<String,Any>
+
+    // TZ 03 — Друзья и приглашения
+    @GET("api/friends") suspend fun friends(): List<Map<String,Any>>
+    @GET("api/friends/requests") suspend fun friendsRequests(): Map<String,Any>
+    @POST("api/friends/requests") suspend fun sendFriendRequestRaw(@Body body: Map<String,Any>): Map<String,Any>
+    @POST("api/friends/requests/{id}/accept") suspend fun acceptFriend(@Path("id") id:Int): Map<String,Any>
+    @POST("api/friends/requests/{id}/reject") suspend fun rejectFriend(@Path("id") id:Int): Map<String,Any>
+    @DELETE("api/friends/{id}") suspend fun removeFriend(@Path("id") id:Int): Map<String,Any>
+    @POST("api/friends/{id}/block") suspend fun blockUser(@Path("id") id:Int): Map<String,Any>
+    @POST("api/friends/{id}/unblock") suspend fun unblockUser(@Path("id") id:Int): Map<String,Any>
+    @POST("api/invites") suspend fun createInvite(): Map<String,Any>
+    @GET("api/invites") suspend fun invites(): List<Map<String,Any>>
+    @POST("api/invites/{id}/revoke") suspend fun revokeInvite(@Path("id") id:Int): Map<String,Any>
+    @GET("api/invites/resolve/{token}") suspend fun resolveInvite(@Path("token") token:String): Map<String,Any>
+    @POST("api/invites/redeem") suspend fun redeemInvite(@Body body: Map<String,String>): Map<String,Any>
+    @GET("api/upload/limits") suspend fun uploadLimits(): Map<String,Any>
 }
 
+suspend fun ApiService.sendFriendRequest(userId: Int): Map<String,Any> = sendFriendRequestRaw(mapOf("targetId" to userId))
 
-data class CreateChatRequest(val title: String, val memberIds: List<Int> = emptyList(), val avatarUrl: String? = null, val description: String? = null)
+
+data class CreateChatRequest(val title: String, val memberIds: List<Int> = emptyList())
 data class CreateCallRequest(val calleeId: Int, val chatId: Int? = null, val type: String = "voice")
 
 object ApiFactory {

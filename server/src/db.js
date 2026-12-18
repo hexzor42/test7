@@ -421,8 +421,13 @@ function chatDetail(chatId, onlineSet, viewerId = null) {
   };
 }
 
+// Миграция для TZ 02/04: groupId + clientId + operationKey
+try { db.prepare("ALTER TABLE messages ADD COLUMN group_id TEXT").run(); } catch(_){}
+try { db.prepare("ALTER TABLE messages ADD COLUMN client_id TEXT").run(); } catch(_){}
+try { db.prepare("ALTER TABLE messages ADD COLUMN operation_key TEXT").run(); } catch(_){}
+
 // ---------------- messages ----------------
-const insertMessage = db.prepare(`INSERT INTO messages (chat_id, sender_id, type, text, file_url, duration, reply_to, forward_from, is_encrypted, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+const insertMessage = db.prepare(`INSERT INTO messages (chat_id, sender_id, type, text, file_url, duration, reply_to, forward_from, is_encrypted, group_id, client_id, operation_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const messageById = db.prepare('SELECT * FROM messages WHERE id = ?');
 const messagesPage = db.prepare(`SELECT * FROM messages WHERE chat_id = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?`);
 const reactionsForChat = db.prepare(`SELECT r.message_id, r.emoji, r.user_id FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.chat_id = ?`);
@@ -457,7 +462,8 @@ function withReactions(rows, viewerId) {
       id: m.id, chatId: m.chat_id, senderId: m.sender_id, type: m.type,
       text: m.deleted ? null : m.text, fileUrl: m.deleted ? null : m.file_url,
       duration: m.duration, replyTo: m.reply_to, forwardFrom: m.forward_from || null,
-      isEncrypted: !!m.is_encrypted, editedAt: m.edited_at || null, deleted: !!m.deleted,
+      isEncrypted: !!m.is_encrypted, groupId: m.group_id || null, clientId: m.client_id || null, operationKey: m.operation_key || null,
+      editedAt: m.edited_at || null, deleted: !!m.deleted,
       isPinned: !!getPinForMessage.get(m.chat_id, m.id),
       createdAt: m.created_at,
       replyMarkup,
@@ -469,8 +475,8 @@ function getMessages(chatId, viewerId, limit = 50, before = null) {
   const rows = messagesPage.all(chatId, before, before, limit).reverse();
   return withReactions(rows, viewerId);
 }
-function addMessage({ chatId, senderId, type = 'text', text = null, fileUrl = null, duration = null, replyTo = null, forwardFrom = null, isEncrypted = false }) {
-  const info = insertMessage.run(chatId, senderId, type, text, fileUrl, duration, replyTo, forwardFrom, isEncrypted ? 1 : 0, now());
+function addMessage({ chatId, senderId, type = 'text', text = null, fileUrl = null, duration = null, replyTo = null, forwardFrom = null, isEncrypted = false, groupId = null, clientId = null, operationKey = null }) {
+  const info = insertMessage.run(chatId, senderId, type, text, fileUrl, duration, replyTo, forwardFrom, isEncrypted ? 1 : 0, groupId, clientId, operationKey, now());
   return withReactions([messageById.get(info.lastInsertRowid)], senderId)[0];
 }
 const hasReaction = db.prepare('SELECT 1 FROM reactions WHERE message_id = ? AND user_id = ? AND emoji = ?');

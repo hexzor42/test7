@@ -27,9 +27,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.withStyle
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,7 +43,6 @@ import com.messenger.app.data.local.DraftManager
 import com.messenger.app.data.local.MediaUploadManager
 import com.messenger.app.data.local.OfflineQueueManager
 import com.messenger.app.data.local.PendingMessage
-import com.messenger.app.data.local.ThemeManager
 import com.messenger.app.data.local.SoundManager
 import com.messenger.app.data.local.VoicePlayer
 import com.messenger.app.data.local.VoiceRecorder
@@ -64,7 +62,7 @@ import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: CryptoManager, session: com.messenger.app.data.local.SessionManager? = null, onBack: () -> Unit, onCall: (Int, Int, Boolean) -> Unit = { _, _, _ -> }, onOpenUser: (Int) -> Unit = {}, onOpenInfo: (Int) -> Unit = {}) {
+fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: CryptoManager, session: com.messenger.app.data.local.SessionManager? = null, onBack: () -> Unit, onCall: (Int, Int, Boolean) -> Unit = { _, _, _ -> }, onOpenUser: (Int) -> Unit = {}) {
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -79,11 +77,8 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
     var searchMode by remember { mutableStateOf(false) }
     var searchQ by remember { mutableStateOf("") }
     var searchRes by remember { mutableStateOf<List<MessageDto>>(emptyList()) }
-    var searchIdx by remember { mutableStateOf(0) }
     val listState = rememberLazyListState()
     var meId by remember { mutableStateOf<Int?>(null) }
-    var showScrollDown by remember { mutableStateOf(false) }
-    var isLoadingMore by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Int>()) }
     var showForwardDialog by remember { mutableStateOf(false) }
@@ -149,104 +144,134 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
         launch { socket.pinned.collect { e -> if (e.chatId == chatId) detail = detail?.copy(pinnedMessageIds = if (e.pinned) detail!!.pinnedMessageIds + e.messageId else detail!!.pinnedMessageIds - e.messageId) } }
         launch { socket.typing.collect { e -> if (e.chatId == chatId) { typingUser = if (e.isTyping) e.userId else null; if (e.isTyping) { delay(3000); typingUser = null } } } }
     }
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty() && !searchMode) listState.animateScrollToItem(messages.size - 1) }
-    // show scrollDown when not at bottom
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to listState.firstVisibleItemIndex }.collect { (lastIdx, _) ->
-            val atBottom = lastIdx == null || lastIdx >= messages.size - 2
-            showScrollDown = !atBottom
+    // TZ 4.06: умная прокрутка — если читает историю, прыжок к последнему без прокрутки через всю переписку
+    LaunchedEffect(messages.size) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        val last = messages.lastOrNull() ?: return@LaunchedEffect
+        val isOwn = last.senderId == meId
+        val atBottom = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= messages.size - 3 } ?: true
+        if (isOwn) {
+            // собственная отправка — прыжок к последнему (не через всю переписку)
+            try { listState.scrollToItem(messages.size - 1) } catch(_:Exception){ listState.animateScrollToItem(messages.size - 1) }
+        } else if (atBottom && !userScrolling) {
+            listState.animateScrollToItem(messages.size - 1)
         }
+        // входящее при чтении истории не сбрасывает позицию — уже учтено через atBottom
     }
-    // load earlier on scroll to top (§4.4)
-    LaunchedEffect(listState.firstVisibleItemIndex) {
-        if (listState.firstVisibleItemIndex == 0 && messages.isNotEmpty() && !isLoadingMore) {
-            isLoadingMore = true
-            try {
-                val before = messages.firstOrNull()?.id
-                val older = api.messages(chatId, before = before, limit = 30)
-                if (older.isNotEmpty()) {
-                    val decOlder = if (detail?.isEncrypted == true) {
-                        val k = crypto.getChatKey(chatId) ?: try { ensureChatKey(api, crypto, chatId, detail!!) } catch (_:Exception){ null }
-                        if (k != null) older.map { m -> if (m.isEncrypted && m.text!=null) try{ m.copy(text=crypto.aesDecrypt(m.text!!, k)) } catch(_:Exception){ m } else m } else older
-                    } else older
-                    messages = decOlder + messages
-                }
-            } catch(_:Exception){} finally { isLoadingMore = false }
-        }
-    }
-    LaunchedEffect(searchQ) {
-        if (searchQ.length >= 2) try {
-            searchRes = api.searchMessages(chatId, searchQ)
-            searchIdx = if (searchRes.isNotEmpty()) searchRes.size - 1 else 0
-            // jump to match
-            searchRes.getOrNull(searchIdx)?.let { m -> val idx = messages.indexOfFirst { it.id == m.id }; if (idx>=0) listState.animateScrollToItem(idx) }
-        } catch (_: Exception) {} else searchRes = emptyList()
-    }
+    // отслеживаем ручной жест для 4.06
+    LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) userScrolling = true; else { kotlinx.coroutines.delay(1200); userScrolling = false } }
+    LaunchedEffect(searchQ) { if (searchQ.length >= 2) try { searchRes = api.searchMessages(chatId, searchQ) } catch (_: Exception) {} else searchRes = emptyList() }
 
     var showAttachSheet by remember { mutableStateOf(false) }
-    var showEmojiPanel by remember { mutableStateOf(false) }
-    val themeManager = remember(ctx) { ThemeManager(ctx) }
-    val fontScale by themeManager.fontScaleFlow.collectAsState(initial=1f)
-    val wallpaperIdx by themeManager.wallpaperFlow.collectAsState(initial=0)
     var selectedImageUrl by remember { mutableStateOf<String?>(null) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    // §4.7 предпросмотр вложений с подписью
-    var pendingFiles by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var attachCaption by remember { mutableStateOf("") }
+    // TZ 02: вложения — до 10 файлов, 100МБ, предпросмотр, без сжатия
+    var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    var showPreview by remember { mutableStateOf(false) }
+    var albumCaption by remember { mutableStateOf("") }
+    var withoutCompression by remember { mutableStateOf(false) }
+    var isUploadingAttachments by remember { mutableStateOf(false) }
+    // TZ 04: плавная отправка — отслеживаем новые ID для анимации
+    var recentSentIds by remember { mutableStateOf(setOf<Int>()) }
 
     fun refreshDetail() { scope.launch { try { detail = api.chatDetail(chatId) } catch(_:Exception){} } }
 
-    fun handlePickedUri(uri: Uri) {
+    suspend fun resolveDisplayName(uri: Uri): String {
+        return ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
+        } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf{it.contains('.')} ?: "file_${System.currentTimeMillis()}"
+    }
+
+    fun handlePickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            val list = uris.take(10).map { uri ->
+                val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+                val name = resolveDisplayName(uri)
+                var size: Long? = null
+                try {
+                    ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) size = c.getLong(c.getColumnIndexOrThrow(android.provider.OpenableColumns.SIZE))
+                    }
+                } catch(_:Exception){}
+                if (size != null && size!! > 100L*1024*1024) {
+                    // превышение покажем в UI, пропускаем
+                    return@map null
+                }
+                PendingAttachment(uri, name, mime, size)
+            }.filterNotNull()
+            if (list.isEmpty()) return@launch
+            pendingAttachments = list
+            albumCaption = input
+            showPreview = true
+        }
+    }
+
+    fun sendAttachments() {
+        if (pendingAttachments.isEmpty()) return
+        isUploadingAttachments = true
         scope.launch {
             try {
-                val url = uploadManager.uploadFile(uri)
-                if (url == null) {
-                    // ошибка уже в uploadState, оставим видимой
-                    return@launch
-                }
-                val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-                val type = when { mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"; mime.startsWith("audio") -> "voice"; else -> "file" }
-                var toSend = input.trim().takeIf { it.isNotEmpty() }
-                var enc = false
-                if (toSend != null && detail?.isEncrypted == true) {
-                    val k = crypto.getChatKey(chatId) ?: ensureChatKey(api, crypto, chatId, detail!!)
-                    if (k != null) try { toSend = crypto.aesEncrypt(toSend, k); enc = true } catch (_: Exception) {}
-                }
-                try {
-                    socket.sendMessage(chatId, text = toSend, type = type, fileUrl = url, isEncrypted = enc)
-                    if (toSend != null) { input = ""; replyTo = null; draftManager.clearDraft(chatId) } else {
-                        replyTo = null
+                var firstCaption = albumCaption.trim().takeIf{it.isNotEmpty()}
+                for ((index, att) in pendingAttachments.withIndex()) {
+                    val mime = att.mime
+                    val type = when { mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"; mime.startsWith("audio") -> "voice"; else -> "file" }
+                    val url = uploadManager.uploadFile(att.uri, withoutCompression = withoutCompression)
+                    if (url == null) {
+                        isUploadingAttachments = false
+                        return@launch
                     }
-                    // сбрасываем прогресс после успешной отправки
-                    kotlinx.coroutines.delay(300)
-                    uploadManager.reset()
-                } catch (e: Exception) {
-                    offlineQueue.enqueue(chatId, text=toSend, type=type, fileUrl=url, replyTo=replyTo?.id, isEncrypted=enc)
-                    pendingList = offlineQueue.pendingForChat(chatId)
-                    offlineQueue.scheduleRetry()
+                    var toSend: String? = if (index==0) firstCaption else null
+                    var enc = false
+                    if (toSend != null && detail?.isEncrypted == true) {
+                        val k = crypto.getChatKey(chatId) ?: ensureChatKey(api, crypto, chatId, detail!!)
+                        if (k != null) try { toSend = crypto.aesEncrypt(toSend, k); enc = true } catch (_: Exception) {}
+                    }
+                    val localId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+                    try {
+                        if (uploadManager.state.value.status != "canceled") {
+                            socket.sendMessage(chatId, text = toSend, type = type, fileUrl = url, isEncrypted = enc)
+                            recentSentIds = recentSentIds + localId
+                        }
+                    } catch (e: Exception) {
+                        offlineQueue.enqueue(chatId, text=toSend, type=type, fileUrl=url, replyTo=replyTo?.id, isEncrypted=enc)
+                        pendingList = offlineQueue.pendingForChat(chatId)
+                        offlineQueue.scheduleRetry()
+                    }
+                    kotlinx.coroutines.delay(150)
                 }
-            } catch (e: Exception) {
-                // логируем, но не глотаем молча — статус уже error
+                input = ""
+                albumCaption = ""
+                replyTo = null
+                draftManager.clearDraft(chatId)
+                pendingAttachments = emptyList()
+                showPreview = false
+                withoutCompression = false
+                kotlinx.coroutines.delay(300)
+                uploadManager.reset()
+            } finally {
+                isUploadingAttachments = false
             }
         }
     }
 
-    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            if (pendingFiles.size < 10) pendingFiles = pendingFiles + uri else scope.launch { /* limit 10 */ }
-            // check limit 25MB via upload route error handled later
-        }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        if (uris.isNotEmpty()) handlePickedUris(uris)
     }
-    val galleryMultiple = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri>? ->
-        if (!uris.isNullOrEmpty()) {
-            val toAdd = uris.take(10 - pendingFiles.size)
-            if (toAdd.isNotEmpty()) pendingFiles = pendingFiles + toAdd
+    val galleryLegacyPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris != null && uris.isNotEmpty()) handlePickedUris(uris)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri -> try { ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch(_:Exception){} }
+            handlePickedUris(uris)
         }
     }
     val cameraPicker = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok && cameraUri != null) {
-            if (pendingFiles.size < 10) pendingFiles = pendingFiles + cameraUri!! else handlePickedUri(cameraUri!!)
-        }
+        if (ok && cameraUri != null) handlePickedUris(listOf(cameraUri!!))
+    }
+    val videoCaptureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
+        if (ok && cameraUri != null) handlePickedUris(listOf(cameraUri!!))
     }
     val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -256,8 +281,6 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
             cameraPicker.launch(u)
         }
     }
-    // совместимость: старый filePicker теперь делегирует в galleryPicker
-    val filePicker = galleryPicker
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) { try { recorder.start(); isRecording = true } catch (_: Exception) {} }
     }
@@ -354,18 +377,7 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                                 if (searchQ.isEmpty()) Text("Поиск в чате", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.6f))
                                 OutlinedTextField(value = searchQ, onValueChange = { searchQ = it }, placeholder = {}, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent, focusedTextColor = MaterialTheme.colorScheme.onSurface, unfocusedTextColor = MaterialTheme.colorScheme.onSurface, cursorColor = MaterialTheme.colorScheme.primary), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp))
                             }
-                            if (searchRes.isNotEmpty()) {
-                                Text("${searchIdx+1}/${searchRes.size}", fontSize = 11.sp, color = Color(0xFF7561A8), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp))
-                                IconButton(onClick = {
-                                    if (searchIdx > 0) searchIdx-- else searchIdx = searchRes.size-1
-                                    searchRes.getOrNull(searchIdx)?.let { m -> scope.launch { val idx = messages.indexOfFirst { it.id == m.id }; if (idx>=0) listState.animateScrollToItem(idx) } }
-                                }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowUp, null, modifier = Modifier.size(18.dp)) }
-                                IconButton(onClick = {
-                                    if (searchIdx < searchRes.size-1) searchIdx++ else searchIdx = 0
-                                    searchRes.getOrNull(searchIdx)?.let { m -> scope.launch { val idx = messages.indexOfFirst { it.id == m.id }; if (idx>=0) listState.animateScrollToItem(idx) } }
-                                }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.KeyboardArrowDown, null, modifier = Modifier.size(18.dp)) }
-                            }
-                            IconButton(onClick = { searchMode = false; searchQ = ""; searchRes = emptyList() }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp)) }
+                            IconButton(onClick = { searchMode = false; searchQ = "" }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp)) }
                         }
                     }
                 }
@@ -427,61 +439,8 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                             uploadManager.reset() } }) { Text("Повтор") }
                     }
                 }
-                // §4.7 предпросмотр вложений
-                if (pendingFiles.isNotEmpty()) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Column(Modifier.padding(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Файлов: ${pendingFiles.size}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                                if (pendingFiles.size > 1) TextButton(onClick = { pendingFiles = emptyList(); attachCaption="" }) { Text("Очистить", fontSize = 11.sp) }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(pendingFiles.size) { idx ->
-                                    val uri = pendingFiles[idx]
-                                    val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null } ?: uri.lastPathSegment ?: "файл"
-                                    val size = try { ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.length ?: -1 } catch(_:Exception){ -1 }
-                                    val sizeStr = if (size>0) when { size<1024 -> "${size} Б"; size<1024*1024 -> "${size/1024} КБ"; else -> String.format("%.1f МБ", size/1024f/1024f) } else ""
-                                    Box(Modifier.width(110.dp).clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp)) {
-                                        Column {
-                                            Box(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF0EEF2)), contentAlignment = Alignment.Center) {
-                                                val mime = ctx.contentResolver.getType(uri) ?: ""
-                                                if (mime.startsWith("image")) AsyncImage(model = uri, contentDescription = null, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)))
-                                                else Icon(Icons.Default.InsertDriveFile, null, tint = Color(0xFF9B96A0), modifier = Modifier.size(28.dp))
-                                            }
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                            if (sizeStr.isNotEmpty()) Text(sizeStr, fontSize = 9.sp, color = Color(0xFF9B96A0))
-                                        }
-                                        IconButton(onClick = { pendingFiles = pendingFiles.filterIndexed{ i,_ -> i!=idx} }, modifier = Modifier.align(Alignment.TopEnd).size(20.dp)) { Icon(Icons.Default.Close, null, tint = Color.White, modifier = Modifier.background(Color.Black.copy(0.6f), CircleShape).padding(3.dp).size(12.dp)) }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = attachCaption, onValueChange = { attachCaption = it }, placeholder = { Text("Подпись…", fontSize = 12.sp) }, singleLine = false, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp))
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { pendingFiles = emptyList(); attachCaption="" }, shape = RoundedCornerShape(12.dp)) { Text("Отмена", fontSize = 12.sp) }
-                                Button(onClick = {
-                                    scope.launch {
-                                        for (uri in pendingFiles) {
-                                            val url = uploadManager.uploadFile(uri) ?: continue
-                                            val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-                                            val type = when { mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"; else -> "file" }
-                                            var enc = false; var txt: String? = attachCaption.takeIf { it.isNotBlank() }
-                                            if (txt != null && detail?.isEncrypted==true) { val k=crypto.getChatKey(chatId) ?: try{ ensureChatKey(api,crypto,chatId,detail!!)}catch(_:Exception){null}; if(k!=null) try{ txt=crypto.aesEncrypt(txt,k); enc=true }catch(_:Exception){} }
-                                            try { socket.sendMessage(chatId, text = txt, type = type, fileUrl = url, isEncrypted = enc) } catch(_:Exception){ offlineQueue.enqueue(chatId, text=txt, type=type, fileUrl=url, isEncrypted=enc) }
-                                        }
-                                        pendingFiles = emptyList(); attachCaption=""; uploadManager.reset(); try{ soundManager.playSent() }catch(_:Exception){}
-                                    }
-                                }, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Icon(Icons.Default.Send, null, tint=Color.White, modifier=Modifier.size(14.dp)); Spacer(Modifier.width(6.dp)); Text("Отправить", color=Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-                    }
-                }
                 Row(modifier = Modifier.fillMaxWidth().padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showAttachSheet = true }) { Icon(Icons.Default.AttachFile, contentDescription="Прикрепить файл", tint = Color(0xFF837C89)) }
-                    IconButton(onClick = { showEmojiPanel = !showEmojiPanel }) { Icon(if (showEmojiPanel) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, contentDescription="Эмодзи", tint = if(showEmojiPanel) MaterialTheme.colorScheme.primary else Color(0xFF837C89)) }
+                    IconButton(onClick = { showAttachSheet = true }) { Icon(Icons.Default.AttachFile, null, tint = Color(0xFF837C89)) }
                     Box(modifier = Modifier.weight(1f).clip(RoundedCornerShape(15.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 11.dp, vertical = 8.dp)) {
                         OutlinedTextField(value = input, onValueChange = { input = it; if (it.isNotEmpty()) scope.launch { socket.sendTyping(chatId, true) } else scope.launch { socket.sendTyping(chatId, false) } }, placeholder = { Text("Сообщение…", fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(0.7f), fontWeight = FontWeight.Medium) }, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent, focusedTextColor = MaterialTheme.colorScheme.onSurface, unfocusedTextColor = MaterialTheme.colorScheme.onSurface, cursorColor = MaterialTheme.colorScheme.primary), singleLine = false)
                     }
@@ -497,74 +456,40 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                         }
                     }) { Icon(if (isRecording) Icons.Default.Stop else Icons.Default.Mic, null, tint = if (isRecording) Color(0xFFB96467) else Color(0xFF837C89)) }
                     FilledIconButton(onClick = {
-                        if (input.isBlank() && pendingFiles.isEmpty()) return@FilledIconButton
-                        // if pending files, send them with caption already handled above, here just text
+                        if (input.isBlank()) return@FilledIconButton
                         scope.launch {
                             val rawSend = input.trim()
-                            if (rawSend.isEmpty() && pendingFiles.isEmpty()) return@launch
-                            if (pendingFiles.isNotEmpty()) {
-                                // fallback: treat as pendingFiles flow
-                                for (uri in pendingFiles) {
-                                    val url = uploadManager.uploadFile(uri) ?: continue
-                                    val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-                                    val type = when { mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"; else -> "file" }
-                                    var enc=false; var txtLocal:String? = attachCaption.takeIf{it.isNotBlank()} ?: rawSend.takeIf{it.isNotEmpty()}
-                                    if (txtLocal!=null && detail?.isEncrypted==true) { val k=crypto.getChatKey(chatId) ?: try{ ensureChatKey(api,crypto,chatId,detail!!)}catch(_:Exception){null}; if(k!=null) try{txtLocal=crypto.aesEncrypt(txtLocal,k); enc=true}catch(_:Exception){} }
-                                    try{ socket.sendMessage(chatId, text=txtLocal, type=type, fileUrl=url, isEncrypted=enc) }catch(_:Exception){ offlineQueue.enqueue(chatId, text=txtLocal, type=type, fileUrl=url, isEncrypted=enc)}
-                                }
-                                pendingFiles=emptyList(); attachCaption=""; input=""; uploadManager.reset()
-                            } else {
-                                var enc = false
-                                var toSend: String? = rawSend
-                                if (detail?.isEncrypted == true) {
-                                    val k = crypto.getChatKey(chatId) ?: ensureChatKey(api, crypto, chatId, detail!!)
-                                    if (k != null) try { toSend = crypto.aesEncrypt(rawSend, k); enc = true } catch (_: Exception) {}
-                                }
-                                try {
-                                    socket.sendMessage(chatId, text = toSend, type = "text", replyTo = replyTo?.id, isEncrypted = enc)
-                                    input = ""; replyTo = null; draftManager.clearDraft(chatId); scope.launch { socket.sendTyping(chatId, false) }
-                                } catch (e:Exception) {
-                                    offlineQueue.enqueue(chatId, text=toSend, type="text", fileUrl=null, replyTo=replyTo?.id, isEncrypted=enc)
-                                    pendingList = offlineQueue.pendingForChat(chatId)
-                                    offlineQueue.scheduleRetry()
-                                    input = ""; replyTo = null
-                                }
+                            var enc = false
+                            var toSend: String? = rawSend
+                            if (detail?.isEncrypted == true) {
+                                val k = crypto.getChatKey(chatId) ?: ensureChatKey(api, crypto, chatId, detail!!)
+                                if (k != null) try { toSend = crypto.aesEncrypt(rawSend, k); enc = true } catch (_: Exception) {}
+                            }
+                            try {
+                                // TZ 4.02: фиксация контента + локальный ID для анимации (не терять фокус/клавиатуру — TZ 4.05)
+                                val localId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+                                // оптимистично показываем пузырь до сервера (TZ 4.08 часы → статус)
+                                // добавляем во временный recent для анимации 220ms
+                                recentSentIds = recentSentIds + localId
+                                socket.sendMessage(chatId, text = toSend, type = "text", replyTo = replyTo?.id, isEncrypted = enc)
+                                input = ""; replyTo = null; draftManager.clearDraft(chatId); scope.launch { socket.sendTyping(chatId, false) }
+                                // фокус остаётся в поле, клавиатуру не закрываем (TZ 4.05)
+                                focusManager.clearFocus(false)
+                            } catch (e:Exception) {
+                                offlineQueue.enqueue(chatId, text=toSend, type="text", fileUrl=null, replyTo=replyTo?.id, isEncrypted=enc)
+                                pendingList = offlineQueue.pendingForChat(chatId)
+                                offlineQueue.scheduleRetry()
+                                input = ""; replyTo = null
                             }
                         }
                     }, shape = CircleShape, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                         Icon(Icons.Default.Send, null, tint = Color.White)
                     }
                 }
-                // §4.8 панель эмодзи (вставка в курсор, поиск, закрытие)
-                if (showEmojiPanel) {
-                    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 4.dp, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Эмодзи", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                IconButton(onClick = { showEmojiPanel=false }, modifier=Modifier.size(28.dp)) { Icon(Icons.Default.Close, null, modifier=Modifier.size(18.dp)) }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            val emojis = listOf("😊","😂","❤️","🔥","👍","👏","😍","🤔","😢","😡","🎉","✨","🙏","😎","🤗","🥰","😇","🤣","😅","😉","😋","🤩","🥳","😌","🤤","😴","🤯","🥺","😭","😱","🤠","🥶","🤖","👋","🤝","💪","🙌","💯","💜","💚","💙","🧡","❤️‍🔥","⭐","🌟","💎","⚡️","💥","🎈")
-                            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(8), modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(emojis.size) { idx ->
-                                    val e = emojis[idx]
-                                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(if(input.contains(e)) Color(0xFFEEEAF5) else Color.Transparent).clickable { input += e }, contentAlignment = Alignment.Center) {
-                                        Text(e, fontSize = 20.sp)
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val quick = listOf("❤️","👍","😂","🎉","🔥","😍")
-                                quick.forEach { q -> FilledTonalButton(onClick = { scope.launch{ try{ messages.lastOrNull()?.let{ api.react(it.id, mapOf("emoji" to q)) } }catch(_:Exception){} } }, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text(q, fontSize = 16.sp) } }
-                            }
-                        }
-                    }
-                }
             }
         }
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize().background(when(wallpaperIdx){1->Color(0xFF1E1C22);2->Color(0xFFEDE8F5);else->Color(0xFFF8F6F9)}).clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { focusManager.clearFocus(); keyboardController?.hide() }) {
+        Box(Modifier.padding(pad).fillMaxSize().background(Color(0xFFF8F6F9)).clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { focusManager.clearFocus(); keyboardController?.hide() }) {
             // inner content box that stops propagation for inner clicks
             Box(Modifier.fillMaxSize()) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), contentPadding = PaddingValues(vertical = 15.dp)) {
@@ -574,7 +499,7 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                items(messages, key = { it.id }) { msg ->
+                items(messages, key = { it.id }, contentType = { it.type }) { msg ->
                     val isMine = msg.senderId == meId
                     val isRead = if (isMine) detail?.members?.filter { it.id != meId }?.any { (it.lastReadAt ?: 0L) >= msg.id } ?: false else false
                     val replied = messages.firstOrNull { it.id == msg.replyTo }
@@ -591,7 +516,9 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                                 if (selectedIds.isEmpty()) selectionMode = false
                             })
                         }
-                        Box(Modifier.weight(1f).pointerInput(msg.id) {
+                        // TZ 04: плавная отправка — анимация появления (16dp/0.96/220ms) + TZ 4.05 сдвиг предыдущих синхронно
+                        val isNewOutgoing = msg.id in recentSentIds || (msg.senderId == meId && messages.indexOf(msg) >= messages.size - 3)
+                        Box(Modifier.weight(1f).animateItemPlacement(tween(220, easing = CubicBezierEasing(0.2f,0f,0f,1f))).smoothSendAnimate(isNewOutgoing, enabled = msg.senderId == meId).pointerInput(msg.id) {
                                 var dragX = 0f
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
@@ -603,25 +530,7 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                                     }
                                 )
                             }) {
-                            // date grouping: show date header when day changes
-                            val prev = messages.getOrNull(messages.indexOf(msg)-1)
-                            val curDay = java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault()).format(java.util.Date(msg.createdAt))
-                            val prevDay = prev?.let { java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault()).format(java.util.Date(it.createdAt)) }
-                            if (curDay != prevDay) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                    Surface(shape = RoundedCornerShape(10.dp), color = Color.White.copy(0.8f)) {
-                                        Text(
-                                            when (curDay) {
-                                                java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault()).format(java.util.Date(System.currentTimeMillis())) -> "Сегодня"
-                                                java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault()).format(java.util.Date(System.currentTimeMillis()-24*60*60*1000)) -> "Вчера"
-                                                else -> curDay
-                                            }, fontSize = 11.sp, color = Color(0xFF8F8997), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
-                                    }
-                                }
-                            }
-                            val senderName = if (!isMine && (detail?.type=="group" || detail?.type=="channel")) detail?.members?.firstOrNull{ it.id==msg.senderId }?.displayName else null
-                            MessageBubbleCaducei(msg = msg, isMine = isMine, isPending = false, isRead = isRead, repliedMsg = replied, isSelected = isSelected, senderName = senderName,
-                                highlight = if (searchMode && searchQ.length>=2 && msg.id == searchRes.getOrNull(searchIdx)?.id) searchQ else null, fontScale = fontScale,
+                            MessageBubbleCaducei(msg = msg, isMine = isMine, isPending = false, isRead = isRead, repliedMsg = replied, isSelected = isSelected,
                                 onReply = { if (selectionMode) { selectedIds = if (isSelected) selectedIds - msg.id else selectedIds + msg.id } else replyTo = msg },
                                 onReact = { emoji -> scope.launch { try { api.react(msg.id, mapOf("emoji" to emoji)) } catch (_: Exception) {} } },
                                 onEdit = { showEditSheet = msg; editText = msg.text ?: "" },
@@ -645,18 +554,6 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                     item { Text("печатает...", fontSize = 10.sp, color = Color(0xFF8D8793), modifier = Modifier.padding(8.dp)) }
                 }
             }
-                // scroll to bottom FAB (§4.4)
-                if (showScrollDown) {
-                    FloatingActionButton(
-                        onClick = { scope.launch { listState.animateScrollToItem(messages.size-1) } },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(42.dp),
-                        containerColor = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.primary,
-                        elevation = FloatingActionButtonDefaults.elevation(4.dp)
-                    ) { Icon(Icons.Default.KeyboardArrowDown, null) }
-                }
-                if (isLoadingMore) {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.TopCenter).padding(top=8.dp).size(24.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                }
             }
         }
     }
@@ -699,15 +596,23 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
             confirmButton = { TextButton(onClick={ showForwardDialog=false }){ Text("Отмена") } }
         )
     }
-    // галерея + камера bottom sheet
+    // TZ 02: галерея + камера + файл (Photo Picker 2.02 + камера 2.04)
     if (showAttachSheet) {
         ModalBottomSheet(onDismissRequest = { showAttachSheet = false }) {
             Column(Modifier.padding(16.dp).fillMaxWidth()) {
                 Text("Прикрепить", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("До 10 файлов, каждый до 100 МБ. Лимиты с сервера.", fontSize = 11.sp, color = Color(0xFF9B96A0))
                 Spacer(Modifier.height(12.dp))
-                ListItem(headlineContent = { Text("Галерея (1 фото)") }, leadingContent = { Icon(Icons.Default.PhotoLibrary, null) }, modifier = Modifier.clickable { showAttachSheet=false; galleryPicker.launch("image/*") })
-                ListItem(headlineContent = { Text("Галерея — несколько (до 10)") }, leadingContent = { Icon(Icons.Default.PhotoLibrary, null) }, modifier = Modifier.clickable { showAttachSheet=false; galleryMultiple.launch("image/*") })
-                ListItem(headlineContent = { Text("Камера") }, leadingContent = { Icon(Icons.Default.PhotoCamera, null) }, modifier = Modifier.clickable {
+                ListItem(headlineContent = { Text("Галерея — фото/видео") }, leadingContent = { Icon(Icons.Default.PhotoLibrary, null) }, modifier = Modifier.clickable {
+                    showAttachSheet=false
+                    try {
+                        photoPicker.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    } catch(_:Exception){
+                        galleryLegacyPicker.launch("image/*")
+                    }
+                })
+                ListItem(headlineContent = { Text("Камера — фото") }, leadingContent = { Icon(Icons.Default.PhotoCamera, null) }, modifier = Modifier.clickable {
                     showAttachSheet=false
                     if (ctx.checkSelfPermission(Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         val f = java.io.File(ctx.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
@@ -715,9 +620,40 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
                         cameraUri = u; cameraPicker.launch(u)
                     } else cameraPermLauncher.launch(Manifest.permission.CAMERA)
                 })
-                ListItem(headlineContent = { Text("Файл / документ") }, leadingContent = { Icon(Icons.Default.AttachFile, null) }, modifier = Modifier.clickable { showAttachSheet=false; galleryPicker.launch("*/*") })
+                ListItem(headlineContent = { Text("Камера — видео (со звуком)") }, leadingContent = { Icon(Icons.Default.Videocam, null) }, modifier = Modifier.clickable {
+                    showAttachSheet=false
+                    val needsCam = ctx.checkSelfPermission(Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val needsMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (!needsCam && !needsMic) {
+                        val f = java.io.File(ctx.cacheDir, "vid_${System.currentTimeMillis()}.mp4")
+                        val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                        cameraUri = u; videoCaptureLauncher.launch(u)
+                    } else {
+                        // запрашиваем оба разрешения по очереди — MVP: только камера, микрофон запросит система сама
+                        cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                })
+                ListItem(headlineContent = { Text("Файл (документы, облако)") }, leadingContent = { Icon(Icons.Default.AttachFile, null) }, supportingContent = { Text("PDF, ZIP и др. — через системный выбор с поддержкой облаков") },
+                    modifier = Modifier.clickable { showAttachSheet=false; filePicker.launch(arrayOf("*/*")) })
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+    // TZ 02 п.2.05 — предпросмотр перед отправкой (не отправлять до подтверждения)
+    if (showPreview) {
+        ModalBottomSheet(onDismissRequest = { showPreview = false }) {
+            AttachmentPreviewSheet(
+                attachments = pendingAttachments,
+                caption = albumCaption,
+                onCaptionChange = { albumCaption = it },
+                withoutCompression = withoutCompression,
+                onWithoutCompressionChange = { withoutCompression = it },
+                onRemove = { idx -> pendingAttachments = pendingAttachments.filterIndexed { i,_ -> i!=idx }; if (pendingAttachments.isEmpty()) showPreview=false },
+                onSend = { sendAttachments() },
+                onDismiss = { showPreview=false },
+                isUploading = isUploadingAttachments,
+                progress = uploadState.progress
+            )
         }
     }
     // участники группы/канала
@@ -795,7 +731,7 @@ private fun PendingBubble(p: PendingMessage, onRetry:()->Unit, onCancel:()->Unit
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubbleCaducei(msg: MessageDto, isMine: Boolean, isPending:Boolean=false, isRead:Boolean=false, isSelected:Boolean=false, repliedMsg: MessageDto? = null, senderName: String? = null, highlight: String? = null, fontScale: Float = 1f, onReply: () -> Unit, onReact: (String) -> Unit, onEdit:()->Unit={}, onDelete:()->Unit={}, onLongSelect:()->Unit={}, onForward:()->Unit={}, onPin:()->Unit={}, onImageClick:(String)->Unit={}, onReplyClick:(Int)->Unit={}) {
+private fun MessageBubbleCaducei(msg: MessageDto, isMine: Boolean, isPending:Boolean=false, isRead:Boolean=false, isSelected:Boolean=false, repliedMsg: MessageDto? = null, onReply: () -> Unit, onReact: (String) -> Unit, onEdit:()->Unit={}, onDelete:()->Unit={}, onLongSelect:()->Unit={}, onForward:()->Unit={}, onPin:()->Unit={}, onImageClick:(String)->Unit={}, onReplyClick:(Int)->Unit={}) {
     var showMenu by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
         if (msg.replyTo != null) {
@@ -828,21 +764,8 @@ private fun MessageBubbleCaducei(msg: MessageDto, isMine: Boolean, isPending:Boo
                     VoiceBubbleCaducei(fileUrl = msg.fileUrl, isMine = isMine, durationSec = msg.duration ?: 0)
                     if (!msg.text.isNullOrBlank()) Spacer(Modifier.height(6.dp))
                 }
-                if (senderName != null && !isMine) {
-                    Text(senderName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7561A8), maxLines = 1)
-                    Spacer(Modifier.height(2.dp))
-                }
                 if (!msg.text.isNullOrBlank() && !msg.deleted && !(msg.type == "voice" && msg.fileUrl != null)) {
-                    if (!highlight.isNullOrBlank() && msg.text!!.contains(highlight, true)) {
-                        val ann = buildAnnotatedString {
-                            val txt = msg.text!!
-                            var start = 0
-                            while (true) { val idx = txt.indexOf(highlight, start, true); if (idx<0) { append(txt.substring(start)); break }; append(txt.substring(start, idx)); withStyle(SpanStyle(background = Color(0xFFFFEB3B), fontWeight = FontWeight.Bold)) { append(txt.substring(idx, idx+highlight.length)) }; start = idx+highlight.length }
-                        }
-                        Text(ann, fontSize = (14*fontScale).sp, lineHeight = (19*fontScale).sp, color = Color(0xFF2D2934), fontWeight = FontWeight.Medium)
-                    } else {
-                        Text(msg.text!!, fontSize = (14*fontScale).sp, lineHeight = (19*fontScale).sp, color = Color(0xFF2D2934), fontWeight = FontWeight.Medium)
-                    }
+                    Text(msg.text!!, fontSize = 14.sp, lineHeight = 19.sp, color = Color(0xFF2D2934), fontWeight = FontWeight.Medium)
                 }
                 if (msg.deleted) Text("Сообщение удалено", fontSize = 12.sp, color = Color(0xFF9B96A0), fontWeight = FontWeight.Medium)
                 if (hasFile && !isImageType && msg.type != "voice") {

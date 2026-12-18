@@ -65,6 +65,12 @@ dependencies {
     implementation("com.google.accompanist:accompanist-permissions:0.32.0")
     // WorkManager for offline queue (п.3/14 ТЗ)
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+    // TZ 02/04: camera/compression
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("androidx.media3:media3-transformer:1.2.1")
 }
 
 // Удаляем старые wav если остались в ветке test6 — иначе дубль raw/msg_* (APK-21/23)
