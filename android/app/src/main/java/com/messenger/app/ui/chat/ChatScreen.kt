@@ -60,9 +60,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: CryptoManager, session: com.messenger.app.data.local.SessionManager? = null, onBack: () -> Unit, onCall: (Int, Int, Boolean) -> Unit = { _, _, _ -> }, onOpenUser: (Int) -> Unit = {}) {
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -145,7 +144,8 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
         launch { socket.pinned.collect { e -> if (e.chatId == chatId) detail = detail?.copy(pinnedMessageIds = if (e.pinned) detail!!.pinnedMessageIds + e.messageId else detail!!.pinnedMessageIds - e.messageId) } }
         launch { socket.typing.collect { e -> if (e.chatId == chatId) { typingUser = if (e.isTyping) e.userId else null; if (e.isTyping) { delay(3000); typingUser = null } } } }
     }
-    // TZ 4.06: умная прокрутка — если читает историю, прыжок к последнему без прокрутки через всю переписку
+    var userScrolling by remember { mutableStateOf(false) }
+        // TZ 4.06: умная прокрутка — если читает историю, прыжок к последнему без прокрутки через всю переписку
     LaunchedEffect(messages.size) {
         if (messages.isEmpty()) return@LaunchedEffect
         val last = messages.lastOrNull() ?: return@LaunchedEffect
@@ -174,7 +174,6 @@ fun ChatScreen(chatId: Int, api: ApiService, socket: SocketManager, crypto: Cryp
     var isUploadingAttachments by remember { mutableStateOf(false) }
     // TZ 04: плавная отправка — отслеживаем новые ID для анимации
     var recentSentIds by remember { mutableStateOf(setOf<Int>()) }
-    var userScrolling by remember { mutableStateOf(false) }
 
     fun refreshDetail() { scope.launch { try { detail = api.chatDetail(chatId) } catch(_:Exception){} } }
 
